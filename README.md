@@ -28,3 +28,4 @@ Versión: v2.9-tw2 = producción v2.7 + venta por kilos (beta v2.8) + Training W
 - Respaldo de producción anterior: tag `v2.7-respaldo` en el repo `carnear`.
 
 - 7/11/2026 (noche): esta beta pasó a tener la v2.9.2 (v2.9.1 de producción + tarjeta «Tus primeros pasos») para probarla antes de subirla a producción.
+- 8/11/2026: la beta quedó igual que producción (v2.9.3), hasta la próxima prueba.
