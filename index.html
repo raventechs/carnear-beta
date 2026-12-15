@@ -1,7 +1,8 @@
 <!DOCTYPE html>
 <!--
   ════════════════════════════════════════════════════════════
-  CARNEAR BETA — CAJA REGISTRADORA PARA CARNICERÍAS — v2.10-beta1 (base v2.10; Firebase de PRUEBAS carnear-pruebas, sin datos reales)
+  CARNEAR BETA — CAJA REGISTRADORA PARA CARNICERÍAS — v2.10-beta2 (base v2.10; Firebase de PRUEBAS carnear-pruebas, sin datos reales)
+  v2.10-beta2: Mis clientes → «Altas nuevas» con botón «Aplicar alta» (lee el asistente de alta, crea/suma config en clientes/{email}, marca la fila Aplicada). Nunca quita nada a un cliente existente.
   v2.10-beta1: reconstruida desde producción v2.10 apuntando al Firebase de pruebas. Próximo: botón «Aplicar alta» en Mis clientes.
   (base) v2.10 (sucursales en vista simple + Plus Panel del dueño)
   v2.10: En modo Principiante con sucursales habilitadas (limiteSucursales>1) se ven los locales como chips en la caja y la pestaña «Dueño» (Plus: lo activa el admin por cliente con el botón «Activar Panel dueño», campo clientes/{email}.panelDueno; sin Plus muestra candado + WhatsApp). Negocio único: sin cambios.
@@ -2962,6 +2963,7 @@ async function cargarCliente(user) {
 async function cargarMisClientes() {
   const lista = document.getElementById('misClientesList');
   if (!lista) return;
+  twCargarAltas();
   try {
     const snap = await db.collection('clientes').orderBy('creadoEn','desc').get();
     if (snap.empty) {
@@ -3357,6 +3359,88 @@ async function twCambiarModo(email, nuevo) {
   } catch (e) { logError('twCambiarModo', e.message); toast('Error: ' + e.message); }
 }
 
+// ══ ALTAS NUEVAS: lo que el cliente respondió en el asistente de alta → botón «Aplicar alta» (solo admin) ═══════════
+// Las altas viven en una planilla de Google de RavenTechs. Esta app le manda al script de esa planilla el comprobante de
+// sesión del admin (se verifica en Google; no hay claves en este archivo) y recibe solo las altas con Estado «Nuevo».
+const ALTAS_ENDPOINT = 'https://script.google.com/macros/s/AKfycbxz-JNcC3NBnw2oqbI-vSf8v_wqhgmz7Vkn4MGSwrE8-Vg8sqnaC8B4QHVvEkd-I_t_Gw/exec';
+let _twAltas = [];
+function twEsc(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+async function twAltasLlamar(cuerpo) {
+  const tok = await auth.currentUser.getIdToken();
+  const r = await fetch(ALTAS_ENDPOINT, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(Object.assign({ token: tok }, cuerpo)) });
+  return await r.json();
+}
+function twAltaConfig(a) {
+  const lim = Math.max(1, Math.min(99, parseInt(a.cfg_limiteSucursales, 10) || 1));
+  return {
+    modo: a.cfg_modo === 'avanzado' ? 'avanzado' : 'principiante',
+    limiteSucursales: lim,
+    panelDueno: a.cfg_panelDueno === 'sí',
+    gastos: a.cfg_gastos === 'sí',
+    proveedores: a.cfg_proveedores === 'sí',
+    plan: lim === 1 ? 'basico' : (lim <= 3 ? 'pro' : 'full')
+  };
+}
+async function twCargarAltas() {
+  const box = document.getElementById('misAltasList');
+  if (!box) return;
+  box.innerHTML = '<p style="font-size:12px;color:var(--text2);text-align:center;margin-bottom:8px">Buscando altas nuevas…</p>';
+  try {
+    const r = await twAltasLlamar({ accion: 'listar' });
+    if (!r || !r.ok) { box.innerHTML = '<p style="font-size:12px;color:#b45309;margin-bottom:8px">No pude leer las altas nuevas (' + twEsc(r && r.error || 'sin respuesta') + ').</p>'; return; }
+    _twAltas = r.altas || [];
+    if (!_twAltas.length) { box.innerHTML = '<p style="font-size:12px;color:var(--text2);margin-bottom:8px">📥 Sin altas nuevas.</p>'; return; }
+    box.innerHTML = '<div style="font-size:12px;font-weight:700;color:#b45309;margin-bottom:6px">📥 Altas nuevas (' + _twAltas.length + ')</div>' + _twAltas.map((a, i) => {
+      const c = twAltaConfig(a);
+      return `<div class="config-group" style="margin-bottom:8px;padding:12px;border:1px solid rgba(245,158,11,.5)">
+        <div style="font-size:14px;font-weight:700">🏷️ ${twEsc(twLimpiarNombre(a.negocio))}</div>
+        <div style="font-size:11px;color:var(--text2);margin:2px 0 6px">${twEsc(a.contacto)} · ${twEsc(a.whatsapp)} · ${twEsc(a.email)}</div>
+        <div style="font-size:12px;margin-bottom:8px">${c.modo === 'avanzado' ? '🚀 Avanzado' : '🌱 Principiante'} · ${c.limiteSucursales} local(es) · Panel dueño: ${c.panelDueno ? 'sí' : 'no'} · Gastos: ${c.gastos ? 'sí' : 'no'} · Proveedores: ${c.proveedores ? 'sí' : 'no'}</div>
+        <button onclick="twAplicarAlta(${i})" style="font-size:12px;padding:7px 12px;border-radius:10px;background:rgba(39,174,96,.12);color:#27ae60;border:1px solid rgba(39,174,96,.4)">✅ Aplicar alta</button>
+      </div>`;
+    }).join('');
+  } catch (e) { box.innerHTML = '<p style="font-size:12px;color:#b45309;margin-bottom:8px">No pude leer las altas nuevas: ' + twEsc(e.message) + '</p>'; }
+}
+async function twAplicarAlta(i) {
+  const a = _twAltas[i];
+  if (!a) return;
+  const email = String(a.email || '').trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) { toast('Esta alta no tiene un mail válido'); return; }
+  const c = twAltaConfig(a);
+  const negocio = twLimpiarNombre(a.negocio);
+  try {
+    const ref = db.collection('clientes').doc(email);
+    const snap = await ref.get();
+    const linea = c.modo + ', ' + c.limiteSucursales + ' local(es), panel dueño ' + (c.panelDueno ? 'sí' : 'no') + ', gastos ' + (c.gastos ? 'sí' : 'no') + ', proveedores ' + (c.proveedores ? 'sí' : 'no');
+    const aviso = snap.exists
+      ? 'Ya existe un cliente con ese mail. Solo se le SUMA lo que falte (nunca se le quita nada ni se tocan sus datos).'
+      : 'Se crea el cliente nuevo. Su prueba gratis arranca cuando entre por primera vez.';
+    if (!confirm('Aplicar alta de «' + negocio + '» (' + email + ')\n\n' + linea + '\n\n' + aviso + '\n\n¿Aplicar?')) return;
+    if (!snap.exists) {
+      await ref.set({
+        email, nombre: twLimpiarNombre(a.contacto) || email.split('@')[0], negocio, plan: c.plan, activo: true,
+        features: { gastos: c.gastos, ticket: false, proveedores: c.proveedores },
+        limiteSucursales: c.limiteSucursales, modo: c.modo, panelDueno: c.panelDueno,
+        creadoEn: firebase.firestore.FieldValue.serverTimestamp()
+      });
+    } else {
+      const ex = snap.data();
+      const cambios = {};
+      if (ex.modo === 'principiante' && c.modo === 'avanzado') cambios.modo = 'avanzado';     // solo sube; nunca baja a un avanzado
+      if ((ex.limiteSucursales || 1) < c.limiteSucursales) cambios.limiteSucursales = c.limiteSucursales;
+      if (c.panelDueno && !ex.panelDueno) cambios.panelDueno = true;
+      if (c.gastos && !(ex.features && ex.features.gastos)) cambios['features.gastos'] = true;
+      if (c.proveedores && !(ex.features && ex.features.proveedores)) cambios['features.proveedores'] = true;
+      if (!ex.negocio && negocio) cambios.negocio = negocio;
+      if (Object.keys(cambios).length) await ref.update(cambios);
+    }
+    const m = await twAltasLlamar({ accion: 'marcar', fila: a.fila, email });
+    toast(m && m.ok ? '✅ Alta aplicada' : '✅ Aplicada, pero no pude marcarla en la planilla: marcala a mano como «Aplicada»');
+    twCargarAltas();
+    cargarMisClientes();
+  } catch (e) { logError('twAplicarAlta', e.message); toast('Error: ' + e.message); }
+}
+
 // Admin: elegir cómo ver mi propia app (solo en este teléfono). Se recarga para arrancar limpio en esa vista.
 function twVerComo(v) {
   if (v !== 'principiante' && v !== 'comun' && v !== 'sucursales') v = 'sucursales';
@@ -3520,6 +3604,7 @@ function showFeaturesPanel() {
       </div>
       <div style="margin-top:14px;border-top:1px solid var(--borde);padding-top:14px;">
         <div style="font-size:12px;font-weight:700;color:var(--text2);text-transform:uppercase;letter-spacing:.5px;margin-bottom:10px;">👥 Mis clientes</div>
+        <div id="misAltasList"></div>
         <div id="misClientesList"><p style="font-size:13px;color:var(--text2);text-align:center">Cargando...</p></div>
       </div>` : ''}
       <div class="feature-toggle">
